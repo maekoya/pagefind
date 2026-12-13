@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::fossick::splitting::{
-    folds_compatibility_variants, get_dotted_tails, get_indexable_bigrams,
-    get_indexable_cross_bigram, get_indexable_words, normalize_compatibility_variants,
+    fold_width_variants, get_dotted_tails, get_indexable_bigrams, get_indexable_cross_bigram,
+    get_indexable_words,
 };
 use crate::fragments::{PageAnchorData, PageFragment, PageFragmentData};
 use crate::SearchOptions;
@@ -377,7 +377,6 @@ impl Fossicker {
         }
         let data = self.data.as_ref().unwrap();
         let stemmer = get_stemmer(&data.language);
-        let fold_variants = folds_compatibility_variants(&data.language);
 
         let mut content = String::with_capacity(data.digest.len());
 
@@ -510,19 +509,10 @@ impl Fossicker {
             let word_weight = *weight_stack.last().unwrap_or(&1);
 
             // The content keeps the original characters, only the indexed words are folded
-            let (base_word, previous_cluster) = if fold_variants {
-                let previous_cluster = previous_cluster.map(normalize_compatibility_variants);
-                (
-                    normalize_compatibility_variants(&base_word).into_owned(),
-                    previous_cluster,
-                )
-            } else {
-                (base_word, previous_cluster.map(std::borrow::Cow::Borrowed))
-            };
-            // Folding can expand a cluster (㌔ to キロ), the pair only takes its last cluster
-            let previous_cluster = previous_cluster
-                .as_deref()
-                .and_then(|cluster| cluster.graphemes(true).last());
+            let folded_word = fold_width_variants(&base_word);
+            let base_word: &str = &folded_word;
+            let folded_previous_cluster = previous_cluster.map(fold_width_variants);
+            let previous_cluster = folded_previous_cluster.as_deref();
 
             let mut indexable_words =
                 get_indexable_words(&base_word, stemmer.as_ref(), &options.include_characters);
@@ -659,16 +649,11 @@ impl Fossicker {
     ) -> HashMap<String, Vec<MetaFossickedWord>> {
         let mut map: HashMap<String, Vec<MetaFossickedWord>> = HashMap::new();
         let stemmer = get_stemmer(language);
-        let fold_variants = folds_compatibility_variants(language);
 
         for (field_id, field_name) in field_order.iter().enumerate() {
             if let Some(field_value) = meta.get(field_name) {
                 for (word_idx, word) in field_value.split_whitespace().enumerate() {
-                    let word = if fold_variants {
-                        normalize_compatibility_variants(word)
-                    } else {
-                        std::borrow::Cow::Borrowed(word)
-                    };
+                    let word = fold_width_variants(word);
                     let indexable_words =
                         get_indexable_words(&word, stemmer.as_ref(), &options.include_characters);
 
@@ -1225,7 +1210,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn parse_japanese_compatibility_variants() {
+    async fn parse_width_variants() {
         let mut f = test_fossick(
             [
                 "<html lang='ja'><body>",
@@ -1252,7 +1237,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compatibility_variants_are_kept_outside_japanese() {
+    async fn parse_width_variants_in_any_language() {
         let mut f = test_fossick(
             [
                 "<html lang='en'><body>",
@@ -1262,14 +1247,15 @@ mod tests {
             .concat(),
         );
 
-        let (_, words, _, _) = f.parse_digest(&test_opts());
+        let (content, words, _, _) = f.parse_digest(&test_opts());
 
-        assert!(words.contains_key("ｐａｇｅｆｉｎｄ"));
-        assert!(!words.contains_key("pagefind"));
+        assert!(words.contains_key("pagefind"));
+        assert!(!words.contains_key("ｐａｇｅｆｉｎｄ"));
+        assert!(content.contains("Ｐａｇｅｆｉｎｄ"));
     }
 
     #[test]
-    fn parse_japanese_compatibility_variants_in_meta() {
+    fn parse_width_variants_in_meta() {
         let meta = BTreeMap::from([("title".to_string(), "ﾊﾞｯｸｱｯﾌﾟ Ｐａｇｅｆｉｎｄ".to_string())]);
         let words = Fossicker::parse_meta_words(&meta, &["title".to_string()], "ja", &test_opts());
 

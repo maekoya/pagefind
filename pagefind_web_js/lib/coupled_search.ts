@@ -19,16 +19,14 @@ const normalizeDiacritics = (str: string): string => {
   return /[\u3099\u309A]/.test(stripped) ? stripped.normalize("NFC") : stripped;
 };
 
-// Languages whose compatibility variants (Ｐａｇｅｆｉｎｄ, ﾊﾞｯｸｱｯﾌﾟ, ㌔) are folded
-// with NFKC when indexing. Keep in sync with `folds_compatibility_variants`
-// and `normalize_compatibility_variants` in pagefind/src/fossick/splitting.rs
-const foldsCompatibilityVariants = (lang: string | null): boolean => {
-  if (!lang) return false;
-  return lang.split("-")[0].toLowerCase() === "ja";
-};
+// Runs of the Halfwidth and Fullwidth Forms block, other than ￣ (FULLWIDTH MACRON).
+// Keep in sync with `is_width_variant` in pagefind/src/fossick/splitting.rs
+const WIDTH_VARIANTS = /[\uFF00-\uFFE2\uFFE4-\uFFEF]+/g;
 
-const normalizeCompatibilityVariants = (str: string): string =>
-  str.normalize("NFKC");
+// e.g. "Ｐａｇｅｆｉｎｄ" -> "Pagefind", "ﾊﾞｯｸｱｯﾌﾟ" -> "バックアップ",
+// as they are folded when indexing
+const foldWidthVariants = (str: string): string =>
+  str.replace(WIDTH_VARIANTS, (run) => run.normalize("NFKC"));
 
 // Environment detection
 const isBrowser = () =>
@@ -644,9 +642,7 @@ export class PagefindInstance {
     }
     const term_chunks: string[] = [];
 
-    if (foldsCompatibilityVariants(trueLanguage)) {
-      term = normalizeCompatibilityVariants(term);
-    }
+    term = foldWidthVariants(term);
 
     if (trueLanguage && typeof Intl.Segmenter !== "undefined") {
       const graphemeSegmenter = new Intl.Segmenter(trueLanguage, {
