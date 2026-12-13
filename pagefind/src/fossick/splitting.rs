@@ -4,7 +4,8 @@ use hashbrown::HashSet;
 use lazy_static::lazy_static;
 use pagefind_stem::Stemmer;
 use regex::Regex;
-use unicode_normalization::UnicodeNormalization;
+use std::borrow::Cow;
+use unicode_normalization::{is_nfkc_quick, IsNormalized, UnicodeNormalization};
 use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_KATAKANA_SUFFIX_CHARS: usize = 16;
@@ -341,6 +342,28 @@ fn normalize_diacritics(word: &str) -> Option<String> {
     }
 }
 
+/// Whether words on pages in this language have their compatibility variants
+/// folded by `normalize_compatibility_variants` before indexing.
+/// The search query is folded in the same way, for the same languages,
+/// in `pagefind_web_js` (`coupled_search.ts`).
+pub fn folds_compatibility_variants(language: &str) -> bool {
+    language.split('-').next() == Some("ja")
+}
+
+/// Fold the compatibility variants of a word with NFKC before indexing,
+/// so that fullwidth Latin (Ｐａｇｅｆｉｎｄ), halfwidth katakana (ﾊﾞｯｸｱｯﾌﾟ)
+/// and squared words (㌔) are found by their ordinary forms.
+///
+/// Only the indexed word is folded: the page content (and so the excerpt)
+/// keeps its original characters.
+pub fn normalize_compatibility_variants(word: &str) -> Cow<'_, str> {
+    if word.is_ascii() || is_nfkc_quick(word.chars()) == IsNormalized::Yes {
+        return Cow::Borrowed(word);
+    }
+
+    Cow::Owned(word.nfkc().collect())
+}
+
 fn has_decomposition(word: &str) -> bool {
     word.chars().any(|c| {
         unicode_normalization::char::is_combining_mark(c) || {
@@ -648,5 +671,46 @@ mod tests {
                 Some(vec!["👋".into(), "👨‍👩‍👧‍👦".into(), "🌾".into()])
             )
         );
+    }
+
+    #[test]
+    fn compatibility_variants_are_folded_for_japanese_only() {
+        assert!(folds_compatibility_variants("ja"));
+        assert!(folds_compatibility_variants("ja-jp"));
+        assert!(!folds_compatibility_variants("zh"));
+        assert!(!folds_compatibility_variants("ko"));
+        assert!(!folds_compatibility_variants("en"));
+    }
+
+    #[test]
+    fn compatibility_variants() {
+        let fold = |word: &str| normalize_compatibility_variants(word).into_owned();
+
+        // Fullwidth Latin and digits
+        assert_eq!(fold("Ｐａｇｅｆｉｎｄ"), "Pagefind");
+        assert_eq!(fold("１．６"), "1.6");
+        // Halfwidth katakana, with their voiced/semi-voiced sound marks composed
+        assert_eq!(fold("ﾊﾞｯｸｱｯﾌﾟ"), "バックアップ");
+        assert_eq!(fold("ｻｰﾊﾞｰ"), "サーバー");
+        // Squared words
+        assert_eq!(fold("㌔"), "キロ");
+        assert_eq!(fold("㍻"), "平成");
+    }
+
+    #[test]
+    fn compatibility_variants_leave_ordinary_words_alone() {
+        for word in [
+            "pagefind",
+            "バックアップ",
+            "ハンド",
+            "バンド",
+            "検索",
+            "café",
+        ] {
+            assert!(
+                matches!(normalize_compatibility_variants(word), Cow::Borrowed(_)),
+                "{word} should not be folded"
+            );
+        }
     }
 }
